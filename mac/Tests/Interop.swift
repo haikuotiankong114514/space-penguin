@@ -18,6 +18,7 @@ struct Interop {
             let base = try suite.profile(Request(op: "default"))
             let checks: [(String, (Profile) throws -> Void)] = [
                 ("factory defaults", suite.defaults),
+                ("rear layout and mappings", suite.rear),
                 ("all physical keys and turbo", suite.mappings),
                 ("Chinese profile and hardware preview", suite.customProfile),
                 ("upstream fixture and host emulation", suite.upstream),
@@ -40,6 +41,20 @@ struct Interop {
         } catch {
             FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
             exit(1)
+        }
+    }
+
+    private func rear(_ base:Profile) throws {
+        let buttons=RearButton.layout
+        try check(buttons.map(\.id)==["m1","m3","m4","m2"],"rear-view order")
+        try check(buttons.map(\.position)==["右手外侧","右手内侧","左手内侧","左手外侧"],"rear-view handedness")
+        var p=base
+        for (source,target) in zip(buttons,["a","b","x","y"]) {
+            p.setMapping(Mapping(physical:source.id,action:Action(type:"gamepad_button",button:target)))
+        }
+        let preview=try profile(Request(op:"preview",profile:p))
+        for item in buttons {
+            try check(preview.mapping(item.id)==p.mapping(item.id),"rear button mismatch")
         }
     }
 

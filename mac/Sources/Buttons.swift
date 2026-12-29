@@ -16,7 +16,13 @@ extension Mapping {
 }
 struct ButtonsPage: View {
   @ObservedObject var session: Session
-  @State private var key = "a"
+  #if SCREENSHOTS
+    @State private var key = "m1"
+  #else
+    @State private var key = "a"
+  #endif
+  @State private var lastFront = "a"
+  private var rear: RearButton? { RearButton.layout.first { $0.id == key } }
   private var mapping: Mapping { session.profile.mapping(key) }
   private var modified: Set<String> {
     Set(
@@ -68,6 +74,15 @@ struct ButtonsPage: View {
         .background(Color.ice.opacity(0.1), in: RoundedRectangle(cornerRadius: 9))
         Image(systemName: "arrow.right").foregroundStyle(.secondary)
         actionMenu
+      }
+      if let rear {
+        VStack(alignment: .leading, spacing: 5) {
+          Label("正常握持 · " + rear.position, systemImage: "hand.raised").fontWeight(.medium)
+            .foregroundStyle(Color.ice)
+          Text("点击上方菜单指定按键或宏。若映射为 A，写入后按下此背键，在「输入测试」中会看到 A。")
+            .font(.callout).foregroundStyle(.secondary).lineSpacing(2).fixedSize(
+              horizontal: false, vertical: true)
+        }
       }
       Divider()
       Toggle(
@@ -121,10 +136,19 @@ struct ButtonsPage: View {
   }
   private var drawing: some View {
     VStack(spacing: 12) {
-      Pad(selection: $key, changed: modified).frame(maxWidth: 500)
-      HStack(spacing: 10) {
-        Text("背键").foregroundStyle(.secondary).padding(.trailing, 4)
-        ForEach(["m1", "m2", "m3", "m4"], id: \.self) { k in
+      if rear != nil {
+        RearPad(selection: $key, profile: session.profile).frame(maxWidth: 500)
+      } else {
+        Pad(selection: $key, changed: modified).frame(maxWidth: 500)
+      }
+      HStack(spacing: 8) {
+        Button {
+          key = rear == nil ? "m1" : lastFront
+        } label: {
+          Label(rear == nil ? "背键说明" : "返回正面", systemImage: "arrow.triangle.2.circlepath")
+        }.buttonStyle(CapsuleButton(small: true))
+        ForEach(RearButton.layout) { item in
+          let k = item.id
           Button {
             key = k
           } label: {
@@ -137,9 +161,11 @@ struct ButtonsPage: View {
             .background(
               key == k ? Color.ice : Color.white.opacity(0.09),
               in: RoundedRectangle(cornerRadius: 8))
-          }.buttonStyle(.plain)
+          }.buttonStyle(.plain).help("正常握持 · " + item.position)
         }
       }
+    }.onChange(of: key) { value in
+      if !RearButton.layout.contains(where: { $0.id == value }) { lastFront = value }
     }.padding(.vertical, 17).padding(.horizontal, 12).frame(maxWidth: .infinity)
       .background(
         RadialGradient(

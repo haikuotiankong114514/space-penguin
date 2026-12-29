@@ -1,6 +1,6 @@
 # Space Penguin for macOS · 飞智黑武士 4 Pro
 
-[下载 Apple Silicon 版](https://github.com/haikuotiankong114514/space-penguin/releases/latest) · [中文使用说明与构建步骤](mac/README.md) · [Upstream](https://github.com/PlepperGuy/space-penguin)
+[下载 Apple Silicon 版](https://github.com/haikuotiankong114514/space-penguin/releases/latest) · [中文使用说明与构建步骤](mac/README.md) · [背面按键说明](mac/README.md#背面按键说明) · [Upstream](https://github.com/PlepperGuy/space-penguin)
 
 本分支提供原生中文 SwiftUI 配置器。2.4 GHz 接收器已通过黑武士 4 Pro 的四槽和全局设置读取、备份验证。蓝牙支持输入测试。板载写入与恢复仅做模拟测试，写入前请备份。发布包使用本地临时签名，未经 Apple 公证。
 

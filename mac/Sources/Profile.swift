@@ -139,3 +139,18 @@ func keyName(_ key: String) -> String {
     "select": "Select", "start": "Start", "menu": "Menu", "home": "Home",
   ][key] ?? key.uppercased()
 }
+
+// Viewed from behind, with the triggers still at the top. Each hand label
+// refers to the hand that operates the button when playing, not the viewer.
+struct RearButton: Identifiable, Equatable {
+  let id: String
+  let hand: String
+  let outer: Bool
+  var position: String { hand + (outer ? "外侧" : "内侧") }
+  static let layout = [
+    RearButton(id: "m1", hand: "右手", outer: true),
+    RearButton(id: "m3", hand: "右手", outer: false),
+    RearButton(id: "m4", hand: "左手", outer: false),
+    RearButton(id: "m2", hand: "左手", outer: true),
+  ]
+}
