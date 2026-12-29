@@ -5,6 +5,7 @@ use crate::{Error, Result};
 
 /// A `(input%, output%)` point on a response curve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CurvePoint {
     pub x: u8,
     pub y: u8,
@@ -20,6 +21,7 @@ pub enum CircularityMode {
 
 /// Tuning parameters for a single thumbstick.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StickConfig {
     pub inner_deadzone: u8,
     pub outer_deadzone: u8,
@@ -53,9 +55,12 @@ impl Default for StickConfig {
 
 impl StickConfig {
     pub fn validate(&self, side: &str) -> Result<()> {
-        if self.inner_deadzone >= self.outer_deadzone || self.outer_deadzone > 100 {
+        if self.inner_deadzone >= self.outer_deadzone
+            || self.inner_deadzone > 50
+            || !(50..=100).contains(&self.outer_deadzone)
+        {
             return Err(Error::Validation(format!(
-                "{side} stick deadzone range ({}..={}) is invalid",
+                "{side} stick deadzone range ({}..={}) is invalid; expected inner 0..=50 below outer 50..=100",
                 self.inner_deadzone, self.outer_deadzone
             )));
         }
@@ -77,6 +82,7 @@ impl StickConfig {
 
 /// Left & right thumbstick configurations.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SticksConfig {
     pub left: StickConfig,
     pub right: StickConfig,

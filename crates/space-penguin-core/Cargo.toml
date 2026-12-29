@@ -17,7 +17,7 @@ thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
-hidapi = { workspace = true, optional = true }
+hidapi = { workspace = true, optional = true, features = ["macos-shared-device"] }
 ureq = { workspace = true, optional = true }
 flate2 = { workspace = true, optional = true }
 tar = { workspace = true, optional = true }
@@ -25,3 +25,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rusb = { version = "0.9", optional = true }
+
+# Build the Darwin backend into the app so it also runs without Homebrew or a
+# system libusb. HIDAPI's shared-device option only affects the macOS backend.
+[target.'cfg(target_os = "macos")'.dependencies]
+rusb = { version = "0.9", optional = true, features = ["vendored"] }

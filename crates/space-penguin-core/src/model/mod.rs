@@ -110,6 +110,7 @@ impl DeviceInfo {
 
 /// Complete representation of one Flydigi controller onboard memory profile.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Profile {
     pub schema_version: u32,
     pub name: String,
@@ -160,6 +161,11 @@ impl Profile {
         if self.name.trim().is_empty() {
             return Err(Error::Validation("profile name cannot be empty".into()));
         }
+        if self.name.contains(['\0', '\u{ffff}']) {
+            return Err(Error::Validation(
+                "profile name contains a character reserved for flash padding".into(),
+            ));
+        }
         self.basic.validate()?;
         self.buttons.validate(&self.macros)?;
         self.sticks.validate()?;
@@ -172,14 +178,19 @@ impl Profile {
     }
 }
 
-/// Shared validator for percentage response curves (`0..=100`, non-decreasing X).
+/// The wire format has two interior points. Reject curves that would be silently
+/// truncated or flattened when converted to controller bytes.
 pub(crate) fn validate_curve(label: &str, points: &[CurvePoint]) -> Result<()> {
-    if points.len() < 2 {
+    if !(2..=4).contains(&points.len()) {
         return Err(Error::Validation(format!(
-            "{label} curve must have at least 2 points"
+            "{label} curve must have 2 to 4 points"
         )));
     }
-    let mut prev_x = 0u8;
+    if points[0].y != 0 || points[points.len() - 1].y != 100 {
+        return Err(Error::Validation(format!(
+            "{label} curve output must start at 0% and end at 100%"
+        )));
+    }
     for (idx, pt) in points.iter().enumerate() {
         if pt.x > 100 || pt.y > 100 {
             return Err(Error::Validation(format!(
@@ -187,12 +198,11 @@ pub(crate) fn validate_curve(label: &str, points: &[CurvePoint]) -> Result<()> {
                 pt.x, pt.y
             )));
         }
-        if idx > 0 && pt.x < prev_x {
+        if idx > 0 && (pt.x < points[idx - 1].x || pt.y < points[idx - 1].y) {
             return Err(Error::Validation(format!(
-                "{label} curve X coordinates must be non-decreasing at index {idx}"
+                "{label} curve X and Y coordinates must be non-decreasing at index {idx}"
             )));
         }
-        prev_x = pt.x;
     }
     Ok(())
 }

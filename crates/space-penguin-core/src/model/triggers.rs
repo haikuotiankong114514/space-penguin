@@ -12,7 +12,7 @@ use crate::{Error, Result};
 /// vendor app stores (`0..=255`); their UI units are not known. Only controllers with force
 /// triggers (Apex 4) act on this block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(tag = "mode", rename_all = "snake_case")]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ForceFeedback {
     /// No resistance (`AdapterTriggerType.Normal` = 0).
     #[default]
@@ -56,6 +56,7 @@ impl ForceFeedback {
 
 /// Tuning parameters for one analog trigger (LT or RT).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TriggerConfig {
     pub inner_deadzone: u8,
     pub outer_deadzone: u8,
@@ -93,6 +94,7 @@ impl TriggerConfig {
 
 /// Left & right trigger configurations.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TriggersConfig {
     pub left: TriggerConfig,
     pub right: TriggerConfig,

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+<key>CFBundleIdentifier</key><string>local.spacepenguin.vader4</string>
+<key>CFBundleDisplayName</key><string>Space Penguin</string>
+<key>CFBundleName</key><string>Space Penguin</string>
+<key>CFBundleExecutable</key><string>SpacePenguin</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
+<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>1.0.0</string>
+<key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+<key>CFBundleLocalizations</key><array><string>zh_CN</string></array>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+<key>NSHumanReadableCopyright</key><string>Space Penguin · MIT · Unofficial macOS port for Flydigi Vader 4 Pro</string>
+<key>NSBluetoothAlwaysUsageDescription</key><string>在输入测试中显示已配对游戏手柄的按键和摇杆状态。</string>
+<key>NSUSBAlwaysUsageDescription</key><string>读取和管理飞智手柄的板载配置。</string>
+<key>GCSupportsControllerUserInteraction</key><true/>
+<key>GCSupportedGameControllers</key><array><dict><key>ProfileName</key><string>ExtendedGamepad</string></dict></array>
+<key>CFBundleDocumentTypes</key><array>
+<dict><key>CFBundleTypeName</key><string>Space Penguin 手柄备份</string>
+<key>CFBundleTypeRole</key><string>Viewer</string>
+<key>LSHandlerRank</key><string>Owner</string>
+<key>LSItemContentTypes</key><array><string>local.spacepenguin.backup</string></array></dict></array>
+<key>UTExportedTypeDeclarations</key><array><dict>
+<key>UTTypeIdentifier</key><string>local.spacepenguin.backup</string>
+<key>UTTypeDescription</key><string>Space Penguin 手柄备份</string>
+<key>UTTypeConformsTo</key><array><string>public.json</string></array>
+<key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>spbackup</string></array></dict>
+</dict></array>
+</dict>
+</plist>

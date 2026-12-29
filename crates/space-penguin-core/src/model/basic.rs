@@ -5,6 +5,7 @@ use crate::{Error, Result};
 
 /// Basic controller-wide or slot-level parameters.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BasicConfig {
     pub active_slot: Slot,
     pub polling_rate_hz: u16,

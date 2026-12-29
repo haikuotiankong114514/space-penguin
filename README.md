@@ -1,3 +1,15 @@
+# Space Penguin for macOS · 飞智黑武士 4 Pro
+
+[下载 Apple Silicon 版](https://github.com/haikuotiankong114514/space-penguin/releases/latest) · [中文使用说明与构建步骤](mac/README.md) · [Upstream](https://github.com/PlepperGuy/space-penguin)
+
+本分支提供原生中文 SwiftUI 配置器。2.4 GHz 接收器已通过黑武士 4 Pro 的四槽和全局设置读取、备份验证。蓝牙支持输入测试。板载写入与恢复仅做模拟测试，写入前请备份。发布包使用本地临时签名，未经 Apple 公证。
+
+This fork adds a native macOS app for the Flydigi Vader 4 Pro. The app supports offline profile editing, live input monitoring, slot backups and guarded writes. Hardware testing covers receiver reads and backups. Flash writes and wired transports have only been tested in simulation. Build with `cd mac && ./build.sh && ./test.sh`. The original Linux instructions follow below.
+
+![macOS stick response curve editor](mac/Preview.png)
+
+---
+
 # Space Penguin — Linux Configurator for Flydigi Controllers
 
 **Space Penguin** (`spacepenguin` CLI + `spacepenguin-gui` desktop app) is an unofficial, Linux-first, cross-platform open-source alternative to Flydigi Space Station for configuring **Flydigi Vader 4 Pro**, **Flydigi Apex 4**, and **Flydigi Direwolf 4** onboard flash profiles over **wired USB** (XInput & DInput) and the **2.4 GHz wireless dongle**.

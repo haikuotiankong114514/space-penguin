@@ -4,6 +4,7 @@ use crate::{Error, Result};
 
 /// RGB color triplet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RgbColor {
     pub r: u8,
     pub g: u8,
@@ -23,6 +24,7 @@ pub enum LedMode {
 
 /// RGB lighting configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LightingConfig {
     pub mode: LedMode,
     pub brightness: u8,
@@ -61,6 +63,7 @@ impl LightingConfig {
 
 /// Rumble motor strength percentages (`0..=100`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RumbleConfig {
     pub grip_left: u8,
     pub grip_right: u8,

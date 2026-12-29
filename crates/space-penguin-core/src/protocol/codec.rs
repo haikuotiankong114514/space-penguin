@@ -61,8 +61,8 @@ impl FlydigiCodec {
     /// Encodes `profile` into V3.1 config bytes (`840` B, compatible with `830`-byte writes) and
     /// `500`-byte `NewLedConfig` bytes, optionally preserving untouched/reserved bytes from `base`.
     ///
-    /// When `base` is a V3.0 (`790` B, Apex 4) slot, the output keeps the base header bytes
-    /// `[0..3]` and is truncated to `790` bytes so it matches the controller's layout.
+    /// Existing slots keep their original length, header (including package count)
+    /// and LED presence. A malformed base must never fall back to a factory rewrite.
     pub fn encode_profile_onto(
         &self,
         profile: &Profile,
@@ -70,7 +70,7 @@ impl FlydigiCodec {
     ) -> Result<RawFlashBlob> {
         profile.validate()?;
 
-        let v30_base = base.filter(|b| b.is_v30());
+        let original = base.map(|raw| self.decode_profile(raw)).transpose()?;
         let mut buf = vec![0xFFu8; V31_CONFIG_READ_LEN];
         if let Some(base_blob) = base {
             let copy_len = base_blob.bytes.len().min(V31_CONFIG_READ_LEN);
@@ -99,9 +99,9 @@ impl FlydigiCodec {
             buf[183..185].fill(0);
         }
 
-        // Header [0..3]: version "3.1" ([1, 3]) and package length header (84 -> 83 packages max).
-        // V3.0 (Apex 4) slots keep their own header bytes from `base`.
-        if v30_base.is_none() {
+        // Only a freshly constructed profile needs a default header. Live V3.1
+        // controllers have also been seen with a length byte of 83.
+        if base.is_none() {
             buf[0] = 1;
             buf[1] = 3;
             buf[2] = V31_READ_PACKAGES as u8;
@@ -187,20 +187,19 @@ impl FlydigiCodec {
         // Keep the slot's original bytes for every section the caller did not change, so that
         // settings the profile model cannot represent (per-LED colours, trigger force modes,
         // turbo details, ...) survive an edit of an unrelated field.
-        if let Some(base_blob) = base {
-            if let Ok(base_profile) = self.decode_profile(base_blob) {
-                preserve_unchanged_sections(
-                    profile,
-                    &base_profile,
-                    base_blob,
-                    &mut buf,
-                    &mut led_buf,
-                );
+        if let (Some(base_blob), Some(base_profile)) = (base, original.as_ref()) {
+            if base_blob.bytes.len() == V31_CONFIG_WRITE_LEN
+                && profile.gyro.curve != base_profile.gyro.curve
+            {
+                return Err(Error::Validation(
+                    "this 830-byte slot has no motion curve; read a complete 840-byte slot to edit it".into(),
+                ));
             }
-        }
-
-        if v30_base.is_some() {
-            buf.truncate(V30_CONFIG_LEN);
+            preserve_unchanged_sections(profile, base_profile, base_blob, &mut buf, &mut led_buf)?;
+            buf.truncate(base_blob.bytes.len());
+            if base_blob.led_bytes.is_none() {
+                return Ok(RawFlashBlob::new(buf));
+            }
         }
         Ok(RawFlashBlob::with_led(buf, led_buf))
     }
@@ -212,17 +211,21 @@ impl ProfileCodec for FlydigiCodec {
     }
 
     fn decode_profile(&self, raw: &RawFlashBlob) -> Result<Profile> {
-        if raw.bytes.len() < V30_CONFIG_LEN {
+        if !matches!(raw.bytes.len(), V30_CONFIG_LEN | V31_CONFIG_WRITE_LEN | V31_CONFIG_READ_LEN) {
             return Err(Error::Protocol(format!(
-                "config buffer too short: {} bytes (expected at least {V30_CONFIG_LEN})",
+                "invalid config buffer length {} (expected 790, 830 or 840 bytes)",
                 raw.bytes.len()
             )));
         }
+        if raw.led_bytes.as_ref().is_some_and(|led| led.len() != NEW_LED_LEN) {
+            return Err(Error::Protocol("invalid LED buffer length; expected 500 bytes".into()));
+        }
         let d = &raw.bytes;
-        if d[1] != 3 {
+        let expected_minor = u8::from(!raw.is_v30());
+        if d[1] != 3 || d[0] != expected_minor {
             return Err(Error::Protocol(format!(
-                "unsupported protocol version byte {} at offset 1; expected 3 (V3.0/V3.1)",
-                d[1]
+                "unsupported protocol version {}.{} for {} bytes; expected 3.{expected_minor}",
+                d[1], d[0], d.len()
             )));
         }
 
@@ -297,6 +300,57 @@ fn mapping_for(buttons: &ButtonsConfig, btn: PhysicalButton) -> Option<&ButtonMa
     buttons.mappings.iter().find(|m| m.physical == btn)
 }
 
+fn macro_button(profile: &Profile, id: u8) -> Option<u8> {
+    profile.buttons.mappings.iter().find_map(|mapping| {
+        (mapping.action == ButtonAction::Macro { id }).then(|| button_to_key_id(mapping.physical))
+    })
+}
+
+fn preserve_macros(
+    profile: &Profile,
+    original: &Profile,
+    base: &[u8],
+    buf: &mut [u8],
+) -> Result<()> {
+    let new = &profile.macros.definitions;
+    let old = &original.macros.definitions;
+    // Names are local metadata. Changing the trigger button only changes a
+    // single byte at the beginning of that macro's existing record.
+    let same_programs = new.len() == old.len()
+        && new.iter().zip(old).all(|(a, b)| {
+            a.id == b.id && a.trigger_mode == b.trigger_mode && a.steps == b.steps
+        });
+    if same_programs {
+        keep_base(buf, base, 230..768);
+        keep_base(buf, base, 820..830);
+        for def in old {
+            let button = macro_button(profile, def.id);
+            if button != macro_button(original, def.id) {
+                // Decoded IDs correspond to their original one-based offset table entries.
+                let offset = usize::from(base[230 + usize::from(def.id)]);
+                buf[236 + offset * 4] = button.unwrap_or(255);
+            }
+        }
+    } else {
+        if base[230] != 255 && usize::from(base[230]) != old.len() {
+            return Err(Error::Validation(
+                "this slot contains a macro with unsupported events or invalid records; rewriting its macro block would lose data".into(),
+            ));
+        }
+        // Cycle intervals are not exposed by the editor. Keep each existing
+        // program's own interval, including if the list has been reordered.
+        if base.len() >= V31_CONFIG_WRITE_LEN {
+            keep_base(buf, base, 825..830);
+            for (index, def) in new.iter().enumerate() {
+                if let Some(old_idx) = old.iter().position(|prev| prev.id == def.id) {
+                    buf[820 + index] = base[820 + old_idx];
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Restores base-slot bytes for every profile section whose decoded value is unchanged.
 ///
 /// `profile` was encoded over `base_blob` into `buf` / `led_buf`; `base_profile` is
@@ -307,7 +361,7 @@ fn preserve_unchanged_sections(
     base_blob: &RawFlashBlob,
     buf: &mut [u8],
     led_buf: &mut [u8],
-) {
+) -> Result<()> {
     let base = &base_blob.bytes;
 
     // Reserved / bookkeeping bytes are never modelled.
@@ -316,60 +370,95 @@ fn preserve_unchanged_sections(
     keep_base(buf, base, 814..820);
     keep_base(buf, base, 836..840);
 
-    if profile.lighting == base_profile.lighting {
+    let light = &profile.lighting;
+    let old_light = &base_profile.lighting;
+    if light == old_light {
         keep_base(buf, base, 3..13);
         if let Some(base_led) = base_blob.led_bytes.as_deref() {
-            if base_led.len() == led_buf.len() {
-                led_buf.copy_from_slice(base_led);
+            led_buf.copy_from_slice(base_led);
+        }
+    } else if let Some(base_led) = base_blob.led_bytes.as_deref() {
+        // A brightness or speed change must not replace every LED/group with
+        // the first pixel or turn a vendor-specific effect into its nearest preset.
+        let same_mode = light.mode == old_light.mode;
+        if same_mode {
+            for i in [2, 4, 8] {
+                led_buf[i] = base_led[i];
             }
+        }
+        if light.brightness == old_light.brightness {
+            led_buf[6] = base_led[6];
+        }
+        if light.speed == old_light.speed && (same_mode || light.mode != LedMode::Off) {
+            led_buf[5] = base_led[5];
+        }
+        if same_mode && light.color == old_light.color {
+            led_buf[20..].copy_from_slice(&base_led[20..]);
+        }
+    } else {
+        // Legacy RGB has two independent colours. The model exposes only the first.
+        buf[3] = base[3];
+        if light.mode == old_light.mode {
+            buf[4] = base[4];
+        }
+        if light.speed == old_light.speed {
+            buf[5] = base[5];
+        }
+        if light.brightness == old_light.brightness {
+            buf[6] = base[6];
+        }
+        if light.color == old_light.color {
+            keep_base(buf, base, 7..13);
         }
     }
 
     // Key mapping [13..109]: per key. Keys the model cannot represent always keep their bytes.
-    let macros_equal = profile.macros == base_profile.macros;
     for key_id in 0..32u8 {
         let keep = match key_id_to_button(key_id) {
             None => true,
-            Some(btn) => {
-                let new = mapping_for(&profile.buttons, btn);
-                let old = mapping_for(&base_profile.buttons, btn);
-                let is_macro = |m: Option<&ButtonMapping>| {
-                    m.is_some_and(|m| matches!(m.action, ButtonAction::Macro { .. }))
-                };
-                new == old && (macros_equal || !(is_macro(new) || is_macro(old)))
-            }
+            Some(btn) => mapping_for(&profile.buttons, btn) == mapping_for(&base_profile.buttons, btn),
         };
         if keep {
             let start = 13 + usize::from(key_id) * 3;
             keep_base(buf, base, start..start + 3);
         }
     }
-    if macros_equal {
-        keep_base(buf, base, 230..768);
-        keep_base(buf, base, 820..830);
-    }
+    preserve_macros(profile, base_profile, base, buf)?;
 
-    if profile.sticks.left == base_profile.sticks.left {
-        keep_base(buf, base, 109..116);
-        keep_base(buf, base, 790..802);
-    }
-    if profile.sticks.right == base_profile.sticks.right {
-        keep_base(buf, base, 116..123);
-        keep_base(buf, base, 802..814);
+    for (new, old, at, extra) in [
+        (&profile.sticks.left, &base_profile.sticks.left, 109, 790),
+        (&profile.sticks.right, &base_profile.sticks.right, 116, 802),
+    ] {
+        // The type and nine sensitivity multipliers are never modelled.
+        keep_base(buf, base, extra..extra + 10);
+        if new.inner_deadzone == old.inner_deadzone {
+            buf[at + 1] = base[at + 1];
+        }
+        if new.curve == old.curve {
+            keep_base(buf, base, at + 2..at + 6);
+        }
+        if new.outer_deadzone == old.outer_deadzone {
+            buf[at + 6] = base[at + 6];
+            keep_base(buf, base, extra + 11..extra + 12);
+        }
+        if new.circularity == old.circularity {
+            keep_base(buf, base, extra + 10..extra + 11);
+        }
     }
 
     // Trigger curve and force-feedback block are separate sections.
-    let same_curve = |a: &TriggerConfig, b: &TriggerConfig| {
-        a.inner_deadzone == b.inner_deadzone
-            && a.outer_deadzone == b.outer_deadzone
-            && a.curve == b.curve
-    };
     for (new, old, curve_at, force_at) in [
         (&profile.triggers.left, &base_profile.triggers.left, 123, 185),
         (&profile.triggers.right, &base_profile.triggers.right, 130, 205),
     ] {
-        if same_curve(new, old) {
-            keep_base(buf, base, curve_at..curve_at + 7);
+        if new.inner_deadzone == old.inner_deadzone {
+            buf[curve_at + 1] = base[curve_at + 1];
+        }
+        if new.curve == old.curve {
+            keep_base(buf, base, curve_at + 2..curve_at + 6);
+        }
+        if new.outer_deadzone == old.outer_deadzone {
+            buf[curve_at + 6] = base[curve_at + 6];
         }
         if new.force_feedback == old.force_feedback {
             keep_base(buf, base, force_at..force_at + 20);
@@ -379,15 +468,43 @@ fn preserve_unchanged_sections(
         && profile.rumble.trigger_right == base_profile.rumble.trigger_right
     {
         keep_base(buf, base, 154..183);
+    } else if buf[154] == base[154] {
+        if profile.rumble.trigger_left == base_profile.rumble.trigger_left {
+            buf[160] = base[160];
+        }
+        if profile.rumble.trigger_right == base_profile.rumble.trigger_right {
+            buf[174] = base[174];
+        }
     }
     if profile.rumble.grip_left == base_profile.rumble.grip_left
         && profile.rumble.grip_right == base_profile.rumble.grip_right
     {
         keep_base(buf, base, 145..154);
+    } else if buf[145] == base[145] {
+        if profile.rumble.grip_left == base_profile.rumble.grip_left {
+            keep_base(buf, base, 146..150);
+        }
+        if profile.rumble.grip_right == base_profile.rumble.grip_right {
+            keep_base(buf, base, 150..154);
+        }
     }
 
-    if profile.gyro == base_profile.gyro {
-        keep_base(buf, base, 137..145);
+    let new = &profile.gyro;
+    let old = &base_profile.gyro;
+    for (i, same) in [
+        (137, new.output_mode == old.output_mode),
+        (138, new.activation == old.activation),
+        (139, new.activation == old.activation),
+        (140, new.deadzone == old.deadzone),
+        (141, new.sensitivity_x == old.sensitivity_x),
+        (142, new.sensitivity_y == old.sensitivity_y),
+        (143, new.racing_mode == old.racing_mode),
+    ] {
+        if same {
+            buf[i] = base[i];
+        }
+    }
+    if new.curve == old.curve {
         keep_base(buf, base, 830..836);
     }
 
@@ -396,6 +513,7 @@ fn preserve_unchanged_sections(
     if profile.name == base_profile.name {
         keep_base(buf, base, 770..790);
     }
+    Ok(())
 }
 
 /// Maps a physical button to its Flydigi `GamePadKey` index (`0..31`).
@@ -473,8 +591,14 @@ fn hw_to_pct(hw: u8) -> u8 {
 /// 8 units leaves `dst[16..20]` as it was; longer names (up to 10 units) use those bytes.
 fn encode_name(name: &str, dst: &mut [u8]) {
     dst[..16].fill(0);
-    let units: Vec<u16> = name.encode_utf16().take(dst.len() / 2).collect();
-    if units.len() > 8 {
+    let mut units: Vec<u16> = name.trim().encode_utf16().take(dst.len() / 2).collect();
+    // Never leave one half of a non-BMP character at the truncation boundary.
+    if units.last().is_some_and(|unit| (0xD800..=0xDBFF).contains(unit)) {
+        units.pop();
+    }
+    // When shortening a 9/10-unit name to exactly 8, stale text after byte
+    // 16 would be read as part of the new name. Keep existing factory FF padding.
+    if units.len() > 8 || (units.len() == 8 && !dst[16..].iter().all(|&byte| byte == 255)) {
         dst[16..].fill(0);
     }
     for (idx, unit) in units.iter().enumerate() {
@@ -566,7 +690,7 @@ fn decode_key_mappings(
             let start = 6 + (macro_raw[1 + i] as usize) * 4;
             if start < macro_raw.len() {
                 let trigger_btn = macro_raw[start];
-                if let Some(def) = macros.definitions.get(i) {
+                if let Some(def) = macros.definitions.iter().find(|m| usize::from(m.id) == i + 1) {
                     macro_btn_to_id.push((trigger_btn, def.id));
                 }
             }
@@ -599,8 +723,7 @@ fn decode_key_mappings(
             let macro_id = macro_btn_to_id
                 .iter()
                 .find(|(btn, _)| *btn == idx)
-                .map(|(_, id)| *id)
-                .or_else(|| macros.definitions.first().map(|m| m.id));
+                .map(|(_, id)| *id);
             if let Some(id) = macro_id {
                 mappings.push(ButtonMapping {
                     physical,
@@ -612,7 +735,7 @@ fn decode_key_mappings(
             mappings.push(ButtonMapping {
                 physical,
                 action: ButtonAction::Disabled,
-                turbo,
+                turbo: None,
             });
         } else if target == 255 || target >= 32 || target == idx {
             if let Some(turbo) = turbo {
@@ -642,9 +765,19 @@ fn u8_255_to_pct(v: u8) -> u8 {
     (((v as u16) * 100 + 127) / 255).min(100) as u8
 }
 
+/// Normalize the validated 2-, 3- or 4-point curve into the two control points
+/// available on the device. Duplicate the midpoint when only one is supplied.
+fn curve_controls(curve: &[CurvePoint]) -> (CurvePoint, CurvePoint) {
+    match curve {
+        [_, a, b, _] => (*a, *b),
+        [_, a, _] => (*a, *a),
+        [a, b] => (*a, *b),
+        _ => unreachable!("validated curve length"),
+    }
+}
+
 fn encode_stick(stick: &StickConfig, base_dst: &mut [u8], extra_dst: &mut [u8]) {
-    let p0 = stick.curve.get(1).copied().unwrap_or(CurvePoint { x: 35, y: 35 });
-    let p1 = stick.curve.get(2).copied().unwrap_or(CurvePoint { x: 70, y: 70 });
+    let (p0, p1) = curve_controls(&stick.curve);
 
     // base_dst[0] (`SensitivityType`: Default/Quick/Slow/Custom) is kept as read.
     base_dst[1] = pct_to_hw(stick.inner_deadzone);
@@ -708,14 +841,7 @@ fn decode_stick(base_src: &[u8], extra_src: &[u8]) -> StickConfig {
 }
 
 fn encode_trigger_curve(trig: &TriggerConfig, dst: &mut [u8]) {
-    let (p0, p1) = if trig.curve.len() == 3 {
-        (trig.curve[1], trig.curve[1])
-    } else {
-        (
-            trig.curve.get(1).copied().unwrap_or(CurvePoint { x: 35, y: 35 }),
-            trig.curve.get(2).copied().unwrap_or(CurvePoint { x: 70, y: 70 }),
-        )
-    };
+    let (p0, p1) = curve_controls(&trig.curve);
     // dst[0] (curve Type) is kept as read, as Space Station does.
     dst[1] = pct_to_u8_255(trig.inner_deadzone);
     dst[2] = pct_to_u8_255(p0.x).max(dst[1]);
@@ -840,7 +966,11 @@ fn sens_to_hw(s: u8) -> u8 {
 }
 
 fn hw_to_sens(hw: u8) -> u8 {
-    ((hw.clamp(1, 127) as u16 * 200) / 127).clamp(1, 200) as u8
+    let hw = hw.clamp(1, 127);
+    let value = (u16::from(hw) * 200 / 127) as u8;
+    // Retain the familiar 100% display for 64. When truncation rounds down
+    // to the preceding hardware step, pick the adjacent representable value.
+    value + u8::from(sens_to_hw(value) < hw)
 }
 
 /// Motion mapping [137..145]:
@@ -872,14 +1002,7 @@ fn encode_motion(gyro: &GyroConfig, dst: &mut [u8], curve_dst: &mut [u8]) {
     dst[5] = sens_to_hw(gyro.sensitivity_y);
     dst[6] = u8::from(gyro.racing_mode);
 
-    let (p0, p1) = if gyro.curve.len() == 3 {
-        (gyro.curve[1], gyro.curve[1])
-    } else {
-        (
-            gyro.curve.get(1).copied().unwrap_or(CurvePoint { x: 50, y: 50 }),
-            gyro.curve.get(2).copied().unwrap_or(CurvePoint { x: 50, y: 50 }),
-        )
-    };
+    let (p0, p1) = curve_controls(&gyro.curve);
     curve_dst[0] = pct_to_hw(gyro.curve.first().map_or(0, |p| p.x));
     curve_dst[1] = pct_to_hw(p0.x).max(curve_dst[0]);
     curve_dst[2] = pct_to_hw(p0.y);
@@ -1119,6 +1242,7 @@ fn encode_macros(
     dst: &mut [u8],
     repeat_dst: &mut [u8],
 ) -> Result<()> {
+    macros.validate()?;
     dst.fill(0xFF);
     repeat_dst.fill(0xFF);
 
@@ -1150,7 +1274,7 @@ fn encode_macros(
                 MacroStep::Press { button } => (button, 1),
                 MacroStep::Release { button } => (button, 0),
             };
-            let ticks = (elapsed_ms + MACRO_TICK_MS / 2) / MACRO_TICK_MS;
+            let ticks = elapsed_ms.saturating_add(MACRO_TICK_MS / 2) / MACRO_TICK_MS;
             if ticks > u32::from(u16::MAX) {
                 return Err(Error::Validation(format!(
                     "macro {} is longer than {} ms",
@@ -1226,27 +1350,28 @@ fn decode_macros(src: &[u8]) -> MacrosConfig {
     }
 
     let mut definitions = Vec::new();
-    for i in 0..count {
+    let mut total_actions = 0;
+    'records: for i in 0..count {
         let start = 6 + (src[1 + i] as usize) * 4;
         if start + 4 > src.len() {
             continue;
         }
-        let step_count_declared = usize::from(u16::from_le_bytes([src[start + 1], src[start + 2]]));
+        let step_count = usize::from(u16::from_le_bytes([src[start + 1], src[start + 2]]));
         let max_end = if i + 1 < count {
             (6 + (src[2 + i] as usize) * 4).min(src.len())
         } else {
             src.len()
         };
         let available_steps = max_end.saturating_sub(start + 4) / 4;
-        let step_count = step_count_declared.min(available_steps);
-        if step_count == 0 {
+        if step_count == 0 || step_count > available_steps || total_actions + step_count > MAX_MACRO_ACTIONS {
             continue;
         }
 
         let trigger_mode = match src[start + 3] {
+            1 => MacroTriggerMode::Once,
             2 => MacroTriggerMode::HoldLoop,
             3 => MacroTriggerMode::ToggleLoop,
-            _ => MacroTriggerMode::Once,
+            _ => continue,
         };
 
         let mut steps = Vec::new();
@@ -1254,35 +1379,44 @@ fn decode_macros(src: &[u8]) -> MacrosConfig {
         for s in 0..step_count {
             let p = start + 4 + s * 4;
             let ticks = u32::from(u16::from_le_bytes([src[p], src[p + 1]]));
-            let ms = ticks.saturating_sub(prev_ticks) * MACRO_TICK_MS;
-            prev_ticks = prev_ticks.max(ticks);
-            if ms > 0 {
-                steps.push(MacroStep::WaitMs {
-                    ms: ms.min(60_000),
-                });
+            // Unknown joystick/hold events cannot safely be reconstructed as
+            // button presses. Leave the record opaque and preserve it verbatim.
+            let Some(button) = key_id_to_button(src[p + 2]) else {
+                continue 'records;
+            };
+            let action = match src[p + 3] {
+                0 => MacroStep::Release { button },
+                1 => MacroStep::Press { button },
+                _ => continue 'records,
+            };
+            if ticks < prev_ticks {
+                continue 'records;
             }
-            if let Some(button) = key_id_to_button(src[p + 2]) {
-                if src[p + 3] == 0 {
-                    steps.push(MacroStep::Release { button });
-                } else {
-                    steps.push(MacroStep::Press { button });
-                }
+            let mut ms = (ticks - prev_ticks) * MACRO_TICK_MS;
+            prev_ticks = ticks;
+            while ms > 0 {
+                let delay = ms.min(60_000);
+                steps.push(MacroStep::WaitMs { ms: delay });
+                ms -= delay;
             }
+            steps.push(action);
         }
 
-        if !steps.is_empty() {
-            let id = (definitions.len() + 1) as u8;
-            definitions.push(MacroDefinition {
-                id,
-                name: format!("Macro {id}"),
-                trigger_mode,
-                steps,
-            });
-        }
+        total_actions += step_count;
+        let id = (i + 1) as u8;
+        definitions.push(MacroDefinition {
+            id,
+            name: format!("Macro {id}"),
+            trigger_mode,
+            steps,
+        });
     }
 
     MacrosConfig { definitions }
 }
+
+#[cfg(test)]
+mod regression;
 
 #[cfg(test)]
 mod tests {
@@ -1884,6 +2018,7 @@ mod tests {
     #[test]
     fn encode_profile_onto_preserves_base_random_and_reserved_bytes() {
         let mut base_bytes = vec![0xAAu8; V31_CONFIG_READ_LEN];
+        base_bytes[0..3].copy_from_slice(&[1, 3, 83]);
         base_bytes[225] = 0x42;
         base_bytes[226] = 0x99;
         let mut base_led = vec![0x77u8; NEW_LED_LEN];

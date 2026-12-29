@@ -14,3 +14,7 @@ captures/
 Thumbs.db
 .vscode/
 .idea/
+
+/mac/Bridge/target/
+/mac/build/
+/mac/dist/

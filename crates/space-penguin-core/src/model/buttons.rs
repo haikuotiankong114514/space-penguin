@@ -81,7 +81,7 @@ pub enum MouseButton {
 
 /// Action assigned to a physical button.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ButtonAction {
     Default,
     Disabled,
@@ -105,6 +105,7 @@ pub enum TurboMode {
 
 /// Optional turbo/rapid-fire configuration per button mapping.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TurboConfig {
     pub enabled: bool,
     /// Raw turbo frequency byte as stored by the controller (`1..=254`).
@@ -115,6 +116,7 @@ pub struct TurboConfig {
 
 /// Single button remap entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ButtonMapping {
     pub physical: PhysicalButton,
     pub action: ButtonAction,
@@ -124,6 +126,7 @@ pub struct ButtonMapping {
 
 /// All button remappings for a profile.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ButtonsConfig {
     #[serde(default)]
     pub mappings: Vec<ButtonMapping>,
@@ -132,6 +135,7 @@ pub struct ButtonsConfig {
 impl ButtonsConfig {
     pub fn validate(&self, macros: &MacrosConfig) -> Result<()> {
         let mut seen = HashSet::new();
+        let mut macro_triggers = HashSet::new();
         for mapping in &self.mappings {
             if !seen.insert(mapping.physical) {
                 return Err(Error::Validation(format!(
@@ -152,6 +156,11 @@ impl ButtonsConfig {
                         mapping.physical
                     )));
                 }
+                ButtonAction::Macro { id } if !macro_triggers.insert(*id) => {
+                    return Err(Error::Validation(format!(
+                        "macro {id} has multiple trigger buttons; each onboard macro stores only one"
+                    )));
+                }
                 ButtonAction::Combo { buttons } if buttons.len() < 2 => {
                     return Err(Error::Validation(format!(
                         "combo on {:?} must include at least 2 buttons",
@@ -161,6 +170,15 @@ impl ButtonsConfig {
                 _ => {}
             }
             if let Some(turbo) = &mapping.turbo {
+                if turbo.enabled && !matches!(
+                    mapping.action,
+                    ButtonAction::Default | ButtonAction::GamepadButton { .. }
+                ) {
+                    return Err(Error::Validation(format!(
+                        "turbo on {:?} requires a default or gamepad button action",
+                        mapping.physical
+                    )));
+                }
                 if turbo.enabled && !(1..=254).contains(&turbo.rate_hz) {
                     return Err(Error::Validation(format!(
                         "turbo rate_hz {} on {:?} must be 1..=254",

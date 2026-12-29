@@ -17,7 +17,7 @@ pub enum GyroOutputMode {
 
 /// When gyro emulation is active.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GyroActivation {
     AlwaysOn,
     HoldButton { button: PhysicalButton },
@@ -26,6 +26,7 @@ pub enum GyroActivation {
 
 /// Gyro / motion mapping configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GyroConfig {
     pub output_mode: GyroOutputMode,
     pub activation: GyroActivation,

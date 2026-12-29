@@ -492,7 +492,9 @@ pub mod dinput {
             return None;
         }
 
-        if buf[3] == 80 {
+        // Config chunk index 80 and the ACK for index 79 also put 0x50 in
+        // byte 3. The echoed command in byte 15 takes precedence for both.
+        if buf[3] == 80 && !matches!(buf[15], 235 | 34) {
             return match buf[4] {
                 2 => Some(DInputResponse::ReadRandomAck {
                     rand_id: u16::from_be_bytes([buf[5], buf[6]]),
@@ -737,6 +739,26 @@ mod tests {
                 battery: 95,
             })
         );
+    }
+
+    #[test]
+    fn dinput_config_chunk_80_and_ack_do_not_alias_control_commands() {
+        use dinput::DInputResponse::*;
+        let mut packet = [0; RESPONSE_LEN];
+        packet[0] = DINPUT_RESP_REPORT_ID;
+        packet[3] = 80;
+        packet[4] = 3;
+        packet[5] = 1;
+        let mut data = [0; CHUNK_DATA_LEN];
+        data[0] = 1;
+        for (opcode, expected) in [
+            (235, ConfigChunk { pkg_idx: 80, data }),
+            (34, WriteConfigChunkAck { pkg_idx: 80 }),
+            (0, SaveFlashAck { ok: true }),
+        ] {
+            packet[15] = opcode;
+            assert_eq!(dinput::parse_response(&packet), Some(expected));
+        }
     }
 
     #[test]

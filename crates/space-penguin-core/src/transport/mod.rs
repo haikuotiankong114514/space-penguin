@@ -15,12 +15,25 @@ use crate::{Error, Result};
 /// Hardware transport abstraction for wired USB and in-memory mock controllers.
 pub trait ControllerTransport {
     fn device_info(&self) -> Result<DeviceInfo>;
+
+    /// Re-query the device when a cached slot or a potentially re-paired
+    /// receiver cannot be trusted (e.g. checking the result of a switch).
+    fn refresh_device_info(&mut self) -> Result<DeviceInfo> {
+        self.device_info()
+    }
+
+    /// Per-pad ID from GamePadInfo. USB serial numbers often identify only a
+    /// model and a 2.4 GHz receiver can pair with different physical pads.
+    fn controller_uid(&self) -> Option<[u8; 4]> {
+        None
+    }
+
     fn read_raw_slot(&mut self, slot: Slot) -> Result<RawFlashBlob>;
     fn write_raw_slot(&mut self, slot: Slot, blob: &RawFlashBlob) -> Result<()>;
     fn save_flash(&mut self) -> Result<()>;
     fn set_active_slot(&mut self, slot: Slot) -> Result<()>;
 
-    /// Opt in to profile writes through the 2.4 GHz dongle (refused by default: the receiver
+    /// Opt in to changes through the 2.4 GHz dongle (refused by default: the receiver
     /// occasionally resets after a save, which can cut a following write short).
     fn allow_wireless_writes(&mut self, _allow: bool) {}
 
@@ -117,6 +130,31 @@ pub(crate) fn encode_global_setting_codes(settings: &GlobalSettings) -> Result<(
         }
     };
     Ok((rate_wire, res_wire))
+}
+
+/// Keep firmware-specific values untouched; only validate fields the caller
+/// actually intends to change. Two status flags have no supported setter.
+pub(crate) fn validate_global_changes(
+    now: &GlobalSettings,
+    requested: &GlobalSettings,
+) -> Result<()> {
+    if requested.keymap_enabled != now.keymap_enabled
+        || requested.shift_config_switch != now.shift_config_switch
+    {
+        return Err(Error::Validation(
+            "keymap and quick switch are read-only on this controller".into(),
+        ));
+    }
+    if (requested.sleep_timeout_min != now.sleep_timeout_min && requested.sleep_timeout_min > 120)
+        || (requested.round_type != now.round_type && !matches!(requested.round_type, 0 | 2))
+        || (requested.stick_center_sensitivity != now.stick_center_sensitivity
+            && !matches!(requested.stick_center_sensitivity, 14 | 17 | 20))
+    {
+        return Err(Error::Validation(
+            "unsupported sleep, round type or center sensitivity".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// In-memory mock controller for unit tests and offline GUI/CLI prototyping.
